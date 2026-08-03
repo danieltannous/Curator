@@ -4,9 +4,7 @@
 # Local runtime configuration. Publish an example configuration instead.
 /configs/curator.json
 
-# Curated datasets are generated and can contain business documents.
-/Finance/
-/Operations/
+# Curated datasets can contain private input or output files.
 *.pdf
 *.PDF
 

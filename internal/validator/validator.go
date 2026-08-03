@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"atlas-curator/internal/metadata"
+	"github.com/danieltannous/curator/internal/metadata"
 )
 
 const (
@@ -47,17 +47,17 @@ type Options struct {
 // Report describes curated dataset validation results.
 type Report struct {
 	Status                     string   `json:"status"`
-	PDFsChecked                int      `json:"pdfs_checked"`
+	FilesChecked               int      `json:"files_checked"`
 	MetadataChecked            int      `json:"metadata_checked"`
 	ManifestRows               int      `json:"manifest_rows"`
-	MissingPDFs                []string `json:"missing_pdfs"`
+	MissingFiles               []string `json:"missing_files"`
 	MissingMetadata            []string `json:"missing_metadata"`
 	DuplicateDocumentIDs       []string `json:"duplicate_document_ids"`
 	DuplicateCuratedFilenames  []string `json:"duplicate_curated_filenames"`
 	DuplicateMetadataFilenames []string `json:"duplicate_metadata_filenames"`
 	ChecksumFailures           []string `json:"checksum_failures"`
 	FileSizeFailures           []string `json:"filesize_failures"`
-	OrphanPDFs                 []string `json:"orphan_pdfs"`
+	OrphanFiles                []string `json:"orphan_files"`
 	OrphanMetadata             []string `json:"orphan_metadata"`
 	InvalidManifestRows        []string `json:"invalid_manifest_rows"`
 	Errors                     []string `json:"errors"`
@@ -78,26 +78,26 @@ type manifestRow struct {
 	pipelineVersion  string
 }
 
-// Validate checks curated PDFs, metadata JSON files, and manifest consistency.
+// Validate checks curated Files, metadata JSON files, and manifest consistency.
 func Validate(opts Options) (Report, error) {
 	report := newReport()
 
 	rows := loadManifest(opts.ManifestPath, &report)
-	pdfPaths, metadataPaths := discoverDatasetFiles(opts.DatasetRoots, &report)
+	filePaths, metadataPaths := discoverDatasetFiles(opts.DatasetRoots, opts.ManifestPath, opts.ReportPath, &report)
 
 	report.ManifestRows = len(rows)
-	report.PDFsChecked = len(pdfPaths)
+	report.FilesChecked = len(filePaths)
 	report.MetadataChecked = len(metadataPaths)
 
-	pdfSet := pathSet(pdfPaths)
+	fileSet := pathSet(filePaths)
 	metadataSet := pathSet(metadataPaths)
-	rowPDFs := make(map[string]bool)
+	rowFiles := make(map[string]bool)
 	rowMetadata := make(map[string]bool)
 
-	validateManifestRows(rows, pdfSet, metadataSet, rowPDFs, rowMetadata, &report)
-	validateMetadataFiles(metadataPaths, pdfSet, &report)
-	validateOrphans(pdfPaths, metadataPaths, rowPDFs, rowMetadata, &report)
-	validateCounts(len(rows), len(pdfPaths), len(metadataPaths), &report)
+	validateManifestRows(rows, fileSet, metadataSet, rowFiles, rowMetadata, &report)
+	validateMetadataFiles(metadataPaths, fileSet, &report)
+	validateOrphans(filePaths, metadataPaths, rowFiles, rowMetadata, &report)
+	validateCounts(len(rows), len(filePaths), len(metadataPaths), &report)
 
 	report.Status = StatusPass
 	if hasFailures(report) {
@@ -114,14 +114,14 @@ func Validate(opts Options) (Report, error) {
 func newReport() Report {
 	return Report{
 		Status:                     StatusPass,
-		MissingPDFs:                []string{},
+		MissingFiles:               []string{},
 		MissingMetadata:            []string{},
 		DuplicateDocumentIDs:       []string{},
 		DuplicateCuratedFilenames:  []string{},
 		DuplicateMetadataFilenames: []string{},
 		ChecksumFailures:           []string{},
 		FileSizeFailures:           []string{},
-		OrphanPDFs:                 []string{},
+		OrphanFiles:                []string{},
 		OrphanMetadata:             []string{},
 		InvalidManifestRows:        []string{},
 		Errors:                     []string{},
@@ -192,13 +192,14 @@ func columnValue(record []string, headerIndexes map[string]int, column string) s
 	return strings.TrimSpace(record[index])
 }
 
-func discoverDatasetFiles(roots []string, report *Report) ([]string, []string) {
+func discoverDatasetFiles(roots []string, manifestPath, reportPath string, report *Report) ([]string, []string) {
 	if len(roots) == 0 {
 		appendUnique(&report.Errors, "at least one dataset root is required")
 		return nil, nil
 	}
 
-	pdfs := make([]string, 0)
+	excluded := map[string]bool{cleanPath(manifestPath): true, cleanPath(reportPath): true}
+	files := make([]string, 0)
 	metadataFiles := make([]string, 0)
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
@@ -213,12 +214,13 @@ func discoverDatasetFiles(roots []string, report *Report) ([]string, []string) {
 			if entry.IsDir() {
 				return nil
 			}
-
-			switch strings.ToLower(filepath.Ext(entry.Name())) {
-			case ".pdf":
-				pdfs = append(pdfs, cleanPath(path))
-			case ".json":
+			if excluded[cleanPath(path)] {
+				return nil
+			}
+			if strings.HasSuffix(strings.ToLower(entry.Name()), ".metadata.json") {
 				metadataFiles = append(metadataFiles, cleanPath(path))
+			} else {
+				files = append(files, cleanPath(path))
 			}
 			return nil
 		}); err != nil {
@@ -226,12 +228,12 @@ func discoverDatasetFiles(roots []string, report *Report) ([]string, []string) {
 		}
 	}
 
-	slices.Sort(pdfs)
+	slices.Sort(files)
 	slices.Sort(metadataFiles)
-	return pdfs, metadataFiles
+	return files, metadataFiles
 }
 
-func validateManifestRows(rows []manifestRow, pdfSet, metadataSet map[string]bool, rowPDFs, rowMetadata map[string]bool, report *Report) {
+func validateManifestRows(rows []manifestRow, fileSet, metadataSet map[string]bool, rowFiles, rowMetadata map[string]bool, report *Report) {
 	documentIDs := make(map[string]int)
 	curatedFilenames := make(map[string]int)
 	metadataFilenames := make(map[string]int)
@@ -245,9 +247,9 @@ func validateManifestRows(rows []manifestRow, pdfSet, metadataSet map[string]boo
 
 		if row.curatedPath != "" {
 			curatedPath := cleanPath(row.curatedPath)
-			rowPDFs[curatedPath] = true
-			if !pdfSet[curatedPath] {
-				appendUnique(&report.MissingPDFs, curatedPath)
+			rowFiles[curatedPath] = true
+			if !fileSet[curatedPath] {
+				appendUnique(&report.MissingFiles, curatedPath)
 			}
 
 			if row.metadataFilename != "" {
@@ -318,8 +320,8 @@ func countDuplicate(counts map[string]int, value string, duplicates *[]string) {
 	}
 }
 
-func validateMetadataFiles(paths []string, pdfSet map[string]bool, report *Report) {
-	metadataByPDF := make(map[string][]string)
+func validateMetadataFiles(paths []string, fileSet map[string]bool, report *Report) {
+	metadataByFile := make(map[string][]string)
 
 	for _, path := range paths {
 		record, ok := readMetadata(path, report)
@@ -327,8 +329,8 @@ func validateMetadataFiles(paths []string, pdfSet map[string]bool, report *Repor
 			continue
 		}
 
-		matchingPDF := cleanPath(strings.TrimSuffix(path, filepath.Ext(path)) + ".pdf")
-		if !pdfSet[matchingPDF] {
+		matchingFile := metadataFilePath(path)
+		if !fileSet[matchingFile] {
 			appendUnique(&report.OrphanMetadata, path)
 		}
 		if strings.TrimSpace(record.CuratedPath) == "" {
@@ -337,19 +339,19 @@ func validateMetadataFiles(paths []string, pdfSet map[string]bool, report *Repor
 		}
 
 		curatedPath := cleanPath(record.CuratedPath)
-		metadataByPDF[curatedPath] = append(metadataByPDF[curatedPath], path)
-		if !pdfSet[curatedPath] {
-			appendUnique(&report.MissingPDFs, curatedPath)
+		metadataByFile[curatedPath] = append(metadataByFile[curatedPath], path)
+		if !fileSet[curatedPath] {
+			appendUnique(&report.MissingFiles, curatedPath)
 			continue
 		}
 
-		checkPDFIntegrity(path, curatedPath, record, report)
+		checkFileIntegrity(path, curatedPath, record, report)
 	}
 
-	for pdfPath, metadataPaths := range metadataByPDF {
+	for filePath, metadataPaths := range metadataByFile {
 		if len(metadataPaths) > 1 {
 			slices.Sort(metadataPaths)
-			appendUnique(&report.Errors, fmt.Sprintf("PDF %q has multiple metadata JSON files: %s", pdfPath, strings.Join(metadataPaths, ", ")))
+			appendUnique(&report.Errors, fmt.Sprintf("File %q has multiple metadata JSON files: %s", filePath, strings.Join(metadataPaths, ", ")))
 		}
 	}
 }
@@ -369,14 +371,14 @@ func readMetadata(path string, report *Report) (metadata.DocumentMetadata, bool)
 	return record, true
 }
 
-func checkPDFIntegrity(metadataPath, pdfPath string, record metadata.DocumentMetadata, report *Report) {
-	info, err := os.Stat(pdfPath)
+func checkFileIntegrity(metadataPath, filePath string, record metadata.DocumentMetadata, report *Report) {
+	info, err := os.Stat(filePath)
 	if err != nil {
-		appendUnique(&report.MissingPDFs, pdfPath)
+		appendUnique(&report.MissingFiles, filePath)
 		return
 	}
 	if info.IsDir() {
-		appendUnique(&report.Errors, fmt.Sprintf("curated PDF %q is a directory", pdfPath))
+		appendUnique(&report.Errors, fmt.Sprintf("curated File %q is a directory", filePath))
 		return
 	}
 
@@ -384,7 +386,7 @@ func checkPDFIntegrity(metadataPath, pdfPath string, record metadata.DocumentMet
 		appendUnique(&report.FileSizeFailures, fmt.Sprintf("%s: expected %d, actual %d", metadataPath, record.FileSizeBytes, info.Size()))
 	}
 
-	checksum, err := sha256File(pdfPath)
+	checksum, err := sha256File(filePath)
 	if err != nil {
 		appendUnique(&report.Errors, err.Error())
 		return
@@ -394,36 +396,36 @@ func checkPDFIntegrity(metadataPath, pdfPath string, record metadata.DocumentMet
 	}
 }
 
-func validateOrphans(pdfPaths, metadataPaths []string, rowPDFs, rowMetadata map[string]bool, report *Report) {
-	metadataByMatchingPDF := make(map[string][]string)
+func validateOrphans(filePaths, metadataPaths []string, rowFiles, rowMetadata map[string]bool, report *Report) {
+	metadataByMatchingFile := make(map[string][]string)
 	for _, metadataPath := range metadataPaths {
-		matchingPDF := cleanPath(strings.TrimSuffix(metadataPath, filepath.Ext(metadataPath)) + ".pdf")
-		metadataByMatchingPDF[matchingPDF] = append(metadataByMatchingPDF[matchingPDF], metadataPath)
+		matchingFile := metadataFilePath(metadataPath)
+		metadataByMatchingFile[matchingFile] = append(metadataByMatchingFile[matchingFile], metadataPath)
 		if !rowMetadata[metadataPath] {
 			appendUnique(&report.OrphanMetadata, metadataPath)
 		}
 	}
 
-	for _, pdfPath := range pdfPaths {
-		if !rowPDFs[pdfPath] {
-			appendUnique(&report.OrphanPDFs, pdfPath)
+	for _, filePath := range filePaths {
+		if !rowFiles[filePath] {
+			appendUnique(&report.OrphanFiles, filePath)
 		}
 
-		metadataMatches := metadataByMatchingPDF[pdfPath]
+		metadataMatches := metadataByMatchingFile[filePath]
 		switch len(metadataMatches) {
 		case 0:
-			appendUnique(&report.OrphanPDFs, pdfPath)
+			appendUnique(&report.OrphanFiles, filePath)
 		case 1:
 		default:
 			slices.Sort(metadataMatches)
-			appendUnique(&report.Errors, fmt.Sprintf("PDF %q has multiple same-name metadata JSON files: %s", pdfPath, strings.Join(metadataMatches, ", ")))
+			appendUnique(&report.Errors, fmt.Sprintf("File %q has multiple same-name metadata JSON files: %s", filePath, strings.Join(metadataMatches, ", ")))
 		}
 	}
 }
 
-func validateCounts(manifestRows, pdfCount, metadataCount int, report *Report) {
-	if manifestRows != pdfCount {
-		appendUnique(&report.Errors, fmt.Sprintf("manifest row count %d does not equal PDF count %d", manifestRows, pdfCount))
+func validateCounts(manifestRows, fileCount, metadataCount int, report *Report) {
+	if manifestRows != fileCount {
+		appendUnique(&report.Errors, fmt.Sprintf("manifest row count %d does not equal File count %d", manifestRows, fileCount))
 	}
 	if manifestRows != metadataCount {
 		appendUnique(&report.Errors, fmt.Sprintf("manifest row count %d does not equal metadata JSON count %d", manifestRows, metadataCount))
@@ -441,13 +443,13 @@ func pathSet(paths []string) map[string]bool {
 func sha256File(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("open PDF %q: %w", path, err)
+		return "", fmt.Errorf("open File %q: %w", path, err)
 	}
 	defer file.Close()
 
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
-		return "", fmt.Errorf("hash PDF %q: %w", path, err)
+		return "", fmt.Errorf("hash File %q: %w", path, err)
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
@@ -473,14 +475,14 @@ func writeReport(path string, report Report) error {
 }
 
 func hasFailures(report Report) bool {
-	return len(report.MissingPDFs) > 0 ||
+	return len(report.MissingFiles) > 0 ||
 		len(report.MissingMetadata) > 0 ||
 		len(report.DuplicateDocumentIDs) > 0 ||
 		len(report.DuplicateCuratedFilenames) > 0 ||
 		len(report.DuplicateMetadataFilenames) > 0 ||
 		len(report.ChecksumFailures) > 0 ||
 		len(report.FileSizeFailures) > 0 ||
-		len(report.OrphanPDFs) > 0 ||
+		len(report.OrphanFiles) > 0 ||
 		len(report.OrphanMetadata) > 0 ||
 		len(report.InvalidManifestRows) > 0 ||
 		len(report.Errors) > 0
@@ -501,4 +503,8 @@ func appendUnique(values *[]string, value string) {
 
 func cleanPath(path string) string {
 	return filepath.Clean(path)
+}
+
+func metadataFilePath(path string) string {
+	return cleanPath(strings.TrimSuffix(path, ".metadata.json"))
 }

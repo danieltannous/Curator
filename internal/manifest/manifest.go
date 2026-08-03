@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"atlas-curator/internal/metadata"
+	"github.com/danieltannous/curator/internal/metadata"
 )
 
 var header = []string{
@@ -48,7 +48,7 @@ type manifestRecord struct {
 	MetadataFilename string
 }
 
-// Build creates a deterministic CSV manifest from existing metadata JSON files.
+// Build creates a deterministic CSV manifest from existing metadata sidecars.
 func Build(opts Options) (Statistics, error) {
 	if strings.TrimSpace(opts.OutputPath) == "" {
 		return Statistics{}, errors.New("manifest output path is required")
@@ -88,16 +88,6 @@ func Build(opts Options) (Statistics, error) {
 	return Statistics{RowsWritten: len(records)}, nil
 }
 
-// AtlasMetadataRoots returns the curated Atlas folders that contain metadata JSON files.
-func AtlasMetadataRoots(repositoryRoot string) []string {
-	return []string{
-		filepath.Join(repositoryRoot, "Finance", "Invoices"),
-		filepath.Join(repositoryRoot, "Finance", "Purchase Orders"),
-		filepath.Join(repositoryRoot, "Operations", "Shipping"),
-		filepath.Join(repositoryRoot, "Operations", "Inventory"),
-	}
-}
-
 func metadataPaths(opts Options) ([]string, error) {
 	if len(opts.MetadataPaths) > 0 {
 		paths := slices.Clone(opts.MetadataPaths)
@@ -120,7 +110,7 @@ func metadataPaths(opts Options) ([]string, error) {
 			if entry.IsDir() {
 				return nil
 			}
-			if strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+			if strings.HasSuffix(strings.ToLower(entry.Name()), ".metadata.json") {
 				paths = append(paths, path)
 			}
 			return nil

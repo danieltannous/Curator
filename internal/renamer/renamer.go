@@ -1,3 +1,4 @@
+// Package renamer gives copied files deterministic, collection-specific names.
 package renamer
 
 import (
@@ -8,47 +9,22 @@ import (
 	"slices"
 	"strings"
 
-	"atlas-curator/internal/scanner"
+	"github.com/danieltannous/curator/internal/scanner"
 )
 
-const (
-	invoicesDestination         = "Finance/Invoices"
-	purchaseOrdersDestination   = "Finance/Purchase Orders"
-	shippingOrdersDestination   = "Operations/Shipping"
-	inventoryReportsDestination = "Operations/Inventory"
-)
-
-type categoryNaming struct {
-	destinationDir string
-	prefix         string
-}
-
-var namingByCategory = map[string]categoryNaming{
-	"Invoices": {
-		destinationDir: invoicesDestination,
-		prefix:         "INV",
-	},
-	"PurchaseOrders": {
-		destinationDir: purchaseOrdersDestination,
-		prefix:         "PO",
-	},
-	"ShippingOrders": {
-		destinationDir: shippingOrdersDestination,
-		prefix:         "SHIP",
-	},
-	"InventoryReports": {
-		destinationDir: inventoryReportsDestination,
-		prefix:         "INVREP",
-	},
+// Rule defines a curated collection's output directory and filename prefix.
+type Rule struct {
+	Destination string
+	Prefix      string
 }
 
 // Options controls deterministic destination filename generation.
 type Options struct {
-	RepositoryRoot string
-	Year           int
+	OutputRoot string
+	Year       int
+	Rules      map[string]Rule
 }
 
-// RenamedDocument describes one copied document renamed in place.
 type RenamedDocument struct {
 	Category    string
 	OldPath     string
@@ -57,7 +33,6 @@ type RenamedDocument struct {
 	NewFilename string
 }
 
-// RenameStatistics describes rename results for a category.
 type RenameStatistics struct {
 	Category              string
 	Planned               int
@@ -66,7 +41,7 @@ type RenameStatistics struct {
 	SkippedExistingTarget int
 }
 
-// PlannedDocument describes the deterministic final location for a selected document.
+// PlannedDocument describes the final location of one selected source file.
 type PlannedDocument struct {
 	Category         string
 	OriginalPath     string
@@ -75,186 +50,135 @@ type PlannedDocument struct {
 	CuratedFilename  string
 }
 
-// PlanDocuments returns the deterministic renamed destination for selected documents.
 func PlanDocuments(documents []scanner.RawDocument, opts Options) ([]PlannedDocument, error) {
-	repositoryRoot, err := validateRepositoryRoot(opts.RepositoryRoot)
+	root, err := validateOptions(opts)
 	if err != nil {
 		return nil, err
 	}
-	if opts.Year < 1900 || opts.Year > 9999 {
-		return nil, fmt.Errorf("year must be a four-digit year, got %d", opts.Year)
-	}
-
-	grouped, categories := groupDocuments(documents)
+	groups, categories := groupDocuments(documents)
 	planned := make([]PlannedDocument, 0, len(documents))
-
 	for _, category := range categories {
-		naming, ok := namingByCategory[category]
-		if !ok {
-			return nil, fmt.Errorf("no renaming rule for category %q", category)
-		}
-
-		categoryDocuments := grouped[category]
-		sortDocuments(categoryDocuments)
-
-		for i, document := range categoryDocuments {
-			oldFilename, err := copiedFilename(document)
+		rule := opts.Rules[category]
+		sortDocuments(groups[category])
+		for index, document := range groups[category] {
+			filename, err := copiedFilename(document)
 			if err != nil {
 				return nil, err
 			}
-			newFilename := targetFilename(naming, opts.Year, i+1, oldFilename)
-			planned = append(planned, PlannedDocument{
-				Category:         document.Category,
-				OriginalPath:     document.Path,
-				OriginalFilename: oldFilename,
-				CuratedPath:      filepath.Join(repositoryRoot, filepath.FromSlash(naming.destinationDir), newFilename),
-				CuratedFilename:  newFilename,
-			})
+			curated := targetFilename(rule.Prefix, opts.Year, index+1, filename)
+			planned = append(planned, PlannedDocument{Category: category, OriginalPath: document.Path, OriginalFilename: filename, CuratedFilename: curated, CuratedPath: filepath.Join(root, filepath.FromSlash(rule.Destination), curated)})
 		}
 	}
-
 	return planned, nil
 }
 
-// DocumentsNeedingCopy returns documents whose deterministic renamed target is not present yet.
+// DocumentsNeedingCopy returns sources whose deterministic curated target does not exist.
 func DocumentsNeedingCopy(documents []scanner.RawDocument, opts Options) ([]scanner.RawDocument, error) {
-	repositoryRoot, err := validateRepositoryRoot(opts.RepositoryRoot)
+	planned, err := PlanDocuments(documents, opts)
 	if err != nil {
 		return nil, err
 	}
-	if opts.Year < 1900 || opts.Year > 9999 {
-		return nil, fmt.Errorf("year must be a four-digit year, got %d", opts.Year)
-	}
-
-	grouped, categories := groupDocuments(documents)
 	pending := make([]scanner.RawDocument, 0, len(documents))
-
-	for _, category := range categories {
-		naming, ok := namingByCategory[category]
-		if !ok {
-			return nil, fmt.Errorf("no renaming rule for category %q", category)
-		}
-
-		categoryDocuments := grouped[category]
-		sortDocuments(categoryDocuments)
-
-		for i, document := range categoryDocuments {
-			oldFilename, err := copiedFilename(document)
-			if err != nil {
-				return nil, err
-			}
-
-			targetPath := filepath.Join(
-				repositoryRoot,
-				filepath.FromSlash(naming.destinationDir),
-				targetFilename(naming, opts.Year, i+1, oldFilename),
-			)
-			if _, err := os.Stat(targetPath); err == nil {
-				continue
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("stat target file %q: %w", targetPath, err)
-			}
-
-			pending = append(pending, document)
-		}
+	bySource := make(map[string]scanner.RawDocument, len(documents))
+	for _, document := range documents {
+		bySource[document.Path] = document
 	}
-
+	for _, document := range planned {
+		if _, err := os.Stat(document.CuratedPath); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat target file %q: %w", document.CuratedPath, err)
+		}
+		pending = append(pending, bySource[document.OriginalPath])
+	}
 	return pending, nil
 }
 
-// RenameDocuments renames copied documents in the Atlas destination folders.
+// RenameDocuments renames copied files in place without touching source files.
 func RenameDocuments(documents []scanner.RawDocument, opts Options) ([]RenamedDocument, []RenameStatistics, error) {
-	repositoryRoot, err := validateRepositoryRoot(opts.RepositoryRoot)
+	planned, err := PlanDocuments(documents, opts)
 	if err != nil {
 		return nil, nil, err
 	}
-	if opts.Year < 1900 || opts.Year > 9999 {
-		return nil, nil, fmt.Errorf("year must be a four-digit year, got %d", opts.Year)
-	}
-
-	grouped, categories := groupDocuments(documents)
-	renamed := make([]RenamedDocument, 0, len(documents))
-	statistics := make([]RenameStatistics, 0, len(categories))
-
-	for _, category := range categories {
-		naming, ok := namingByCategory[category]
-		if !ok {
-			return nil, nil, fmt.Errorf("no renaming rule for category %q", category)
-		}
-
-		categoryDocuments := grouped[category]
-		sortDocuments(categoryDocuments)
-
-		stats := RenameStatistics{
-			Category: category,
-			Planned:  len(categoryDocuments),
-		}
-
-		for i, document := range categoryDocuments {
-			result, status, err := renameDocument(repositoryRoot, opts.Year, naming, i+1, document)
-			if err != nil {
-				return nil, nil, fmt.Errorf("rename %s document %q: %w", category, document.Filename, err)
+	root, _ := filepath.Abs(opts.OutputRoot)
+	stats := make(map[string]RenameStatistics)
+	renamed := make([]RenamedDocument, 0, len(planned))
+	for _, document := range planned {
+		stat := stats[document.Category]
+		stat.Category = document.Category
+		stat.Planned++
+		oldPath := filepath.Join(root, filepath.FromSlash(opts.Rules[document.Category].Destination), document.OriginalFilename)
+		result := RenamedDocument{Category: document.Category, OldPath: oldPath, NewPath: document.CuratedPath, OldFilename: document.OriginalFilename, NewFilename: document.CuratedFilename}
+		if oldPath == document.CuratedPath {
+			if _, err := os.Stat(oldPath); err != nil {
+				return nil, nil, fmt.Errorf("stat curated file %q: %w", oldPath, err)
 			}
-
-			switch status {
-			case renameStatusRenamed:
-				stats.Renamed++
-				renamed = append(renamed, result)
-			case renameStatusAlreadyNamed:
-				stats.SkippedAlreadyNamed++
-			case renameStatusExistingTarget:
-				stats.SkippedExistingTarget++
-			}
+			stat.SkippedAlreadyNamed++
+			stats[document.Category] = stat
+			continue
 		}
-
-		statistics = append(statistics, stats)
+		if _, err := os.Stat(document.CuratedPath); err == nil {
+			if _, oldErr := os.Stat(oldPath); errors.Is(oldErr, os.ErrNotExist) {
+				stat.SkippedAlreadyNamed++
+			} else if oldErr != nil {
+				return nil, nil, fmt.Errorf("stat copied file %q: %w", oldPath, oldErr)
+			} else {
+				stat.SkippedExistingTarget++
+			}
+			stats[document.Category] = stat
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, fmt.Errorf("stat target file %q: %w", document.CuratedPath, err)
+		}
+		if err := os.Rename(oldPath, document.CuratedPath); err != nil {
+			return nil, nil, fmt.Errorf("rename %q to %q: %w", oldPath, document.CuratedPath, err)
+		}
+		stat.Renamed++
+		stats[document.Category] = stat
+		renamed = append(renamed, result)
 	}
-
-	return renamed, statistics, nil
+	return renamed, sortedStatistics(stats), nil
 }
 
-type renameStatus int
-
-const (
-	renameStatusRenamed renameStatus = iota
-	renameStatusAlreadyNamed
-	renameStatusExistingTarget
-)
-
-func validateRepositoryRoot(repositoryRoot string) (string, error) {
-	if strings.TrimSpace(repositoryRoot) == "" {
-		return "", errors.New("repository root is required")
+func validateOptions(opts Options) (string, error) {
+	if strings.TrimSpace(opts.OutputRoot) == "" {
+		return "", errors.New("output root is required")
 	}
-
-	resolved, err := filepath.Abs(repositoryRoot)
+	if opts.Year < 1900 || opts.Year > 9999 {
+		return "", fmt.Errorf("year must be a four-digit year, got %d", opts.Year)
+	}
+	if len(opts.Rules) == 0 {
+		return "", errors.New("at least one naming rule is required")
+	}
+	root, err := filepath.Abs(opts.OutputRoot)
 	if err != nil {
-		return "", fmt.Errorf("resolve repository root: %w", err)
+		return "", fmt.Errorf("resolve output root: %w", err)
 	}
-
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", fmt.Errorf("stat repository root %q: %w", resolved, err)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", fmt.Errorf("create output root: %w", err)
 	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("repository root %q is not a directory", resolved)
+	for category, rule := range opts.Rules {
+		if strings.TrimSpace(rule.Prefix) == "" || strings.TrimSpace(rule.Destination) == "" {
+			return "", fmt.Errorf("naming rule for category %q requires destination and prefix", category)
+		}
+		if filepath.IsAbs(rule.Destination) || escapesRoot(rule.Destination) {
+			return "", fmt.Errorf("naming rule for category %q escapes the output root", category)
+		}
 	}
-
-	return resolved, nil
+	return root, nil
 }
 
 func groupDocuments(documents []scanner.RawDocument) (map[string][]scanner.RawDocument, []string) {
-	grouped := make(map[string][]scanner.RawDocument)
+	groups := make(map[string][]scanner.RawDocument)
 	for _, document := range documents {
-		grouped[document.Category] = append(grouped[document.Category], document)
+		groups[document.Category] = append(groups[document.Category], document)
 	}
-
-	categories := make([]string, 0, len(grouped))
-	for category := range grouped {
+	categories := make([]string, 0, len(groups))
+	for category := range groups {
 		categories = append(categories, category)
 	}
 	slices.Sort(categories)
-
-	return grouped, categories
+	return groups, categories
 }
 
 func sortDocuments(documents []scanner.RawDocument) {
@@ -266,67 +190,32 @@ func sortDocuments(documents []scanner.RawDocument) {
 	})
 }
 
-func renameDocument(repositoryRoot string, year int, naming categoryNaming, sequence int, document scanner.RawDocument) (RenamedDocument, renameStatus, error) {
-	oldFilename, err := copiedFilename(document)
-	if err != nil {
-		return RenamedDocument{}, 0, err
-	}
-
-	newFilename := targetFilename(naming, year, sequence, oldFilename)
-	destinationDir := filepath.Join(repositoryRoot, filepath.FromSlash(naming.destinationDir))
-	oldPath := filepath.Join(destinationDir, oldFilename)
-	newPath := filepath.Join(destinationDir, newFilename)
-
-	result := RenamedDocument{
-		Category:    document.Category,
-		OldPath:     oldPath,
-		NewPath:     newPath,
-		OldFilename: oldFilename,
-		NewFilename: newFilename,
-	}
-
-	if oldPath == newPath {
-		if _, err := os.Stat(oldPath); err != nil {
-			return RenamedDocument{}, 0, fmt.Errorf("stat copied file %q: %w", oldPath, err)
-		}
-		return result, renameStatusAlreadyNamed, nil
-	}
-
-	if _, err := os.Stat(newPath); err == nil {
-		_, oldErr := os.Stat(oldPath)
-		if errors.Is(oldErr, os.ErrNotExist) {
-			return result, renameStatusAlreadyNamed, nil
-		}
-		if oldErr != nil {
-			return RenamedDocument{}, 0, fmt.Errorf("stat copied file %q: %w", oldPath, oldErr)
-		}
-		return result, renameStatusExistingTarget, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return RenamedDocument{}, 0, fmt.Errorf("stat target file %q: %w", newPath, err)
-	}
-
-	if _, err := os.Stat(oldPath); err != nil {
-		return RenamedDocument{}, 0, fmt.Errorf("stat copied file %q: %w", oldPath, err)
-	}
-
-	if err := os.Rename(oldPath, newPath); err != nil {
-		return RenamedDocument{}, 0, fmt.Errorf("rename %q to %q: %w", oldPath, newPath, err)
-	}
-
-	return result, renameStatusRenamed, nil
-}
-
-func targetFilename(naming categoryNaming, year, sequence int, oldFilename string) string {
-	return fmt.Sprintf("%s-%d-%03d%s", naming.prefix, year, sequence, filepath.Ext(oldFilename))
+func targetFilename(prefix string, year, sequence int, oldFilename string) string {
+	return fmt.Sprintf("%s-%d-%03d%s", prefix, year, sequence, filepath.Ext(oldFilename))
 }
 
 func copiedFilename(document scanner.RawDocument) (string, error) {
 	filename := strings.TrimSpace(document.Filename)
-	if filename == "" {
-		return "", fmt.Errorf("document %q has an empty filename", document.Path)
-	}
-	if filepath.Base(filename) != filename || strings.ContainsAny(filename, `/\`) {
-		return "", fmt.Errorf("document filename %q must not contain path separators", filename)
+	if filename == "" || filepath.Base(filename) != filename || strings.ContainsAny(filename, `/\\`) {
+		return "", fmt.Errorf("document filename %q must be a non-empty base filename", document.Filename)
 	}
 	return filename, nil
+}
+
+func sortedStatistics(byCategory map[string]RenameStatistics) []RenameStatistics {
+	categories := make([]string, 0, len(byCategory))
+	for category := range byCategory {
+		categories = append(categories, category)
+	}
+	slices.Sort(categories)
+	statistics := make([]RenameStatistics, 0, len(categories))
+	for _, category := range categories {
+		statistics = append(statistics, byCategory[category])
+	}
+	return statistics
+}
+
+func escapesRoot(path string) bool {
+	clean := filepath.Clean(path)
+	return clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator))
 }

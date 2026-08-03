@@ -7,8 +7,8 @@ import (
 	"os"
 	"time"
 
-	"atlas-curator/internal/browserauth"
-	"atlas-curator/internal/databankimporter"
+	"github.com/danieltannous/curator/internal/browserauth"
+	"github.com/danieltannous/curator/internal/databankimporter"
 )
 
 func main() {

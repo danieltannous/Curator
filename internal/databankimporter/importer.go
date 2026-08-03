@@ -1,4 +1,4 @@
-// Package databankimporter uploads validated curated PDFs to Infograph Data-Bank.
+// Package databankimporter uploads validated curated files to Data-Bank.
 package databankimporter
 
 import (
@@ -15,6 +15,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -23,13 +24,6 @@ const (
 	PrivacyEveryone = "everyone"
 	PrivacyPrivate  = "private"
 )
-
-var categoryFolders = map[string]string{
-	"Invoices":         "Atlas Curator - Invoices",
-	"PurchaseOrders":   "Atlas Curator - Purchase Orders",
-	"ShippingOrders":   "Atlas Curator - Shipping Orders",
-	"InventoryReports": "Atlas Curator - Inventory Reports",
-}
 
 // Options controls an import into a running Data-Bank API.
 type Options struct {
@@ -76,7 +70,7 @@ type filePage struct {
 	NextCursor *string `json:"nextCursor"`
 }
 
-// Import uploads every manifest PDF after confirming the dataset passed validation.
+// Import uploads every manifest file after confirming the dataset passed validation.
 // Existing files with the same curated filename in the mapped folder are skipped.
 func Import(ctx context.Context, opts Options) (Statistics, error) {
 	if err := validateOptions(opts); err != nil {
@@ -111,7 +105,7 @@ func Import(ctx context.Context, opts Options) (Statistics, error) {
 	}
 
 	for _, category := range orderedCategories(rows) {
-		folderName := categoryFolders[category]
+		folderName := "Curator - " + category
 		mappedFolder, created, err := client.ensureFolder(ctx, folders, folderName)
 		if err != nil {
 			return stats, fmt.Errorf("ensure Data-Bank folder for %s: %w", category, err)
@@ -224,18 +218,15 @@ func loadManifest(path string) ([]manifestRow, error) {
 		if row.DocumentID == "" || row.Category == "" || row.CuratedFilename == "" || row.CuratedPath == "" || row.SHA256 == "" {
 			return nil, fmt.Errorf("manifest row %d has an empty import field", recordIndex+2)
 		}
-		if _, ok := categoryFolders[row.Category]; !ok {
-			return nil, fmt.Errorf("manifest row %d has unsupported category %q", recordIndex+2, row.Category)
-		}
 		key := row.Category + "\x00" + row.CuratedFilename
 		if seen[key] {
 			return nil, fmt.Errorf("manifest row %d duplicates %q in category %q", recordIndex+2, row.CuratedFilename, row.Category)
 		}
 		seen[key] = true
 		if info, err := os.Stat(row.CuratedPath); err != nil {
-			return nil, fmt.Errorf("stat curated PDF %q: %w", row.CuratedPath, err)
+			return nil, fmt.Errorf("stat curated file %q: %w", row.CuratedPath, err)
 		} else if info.IsDir() {
-			return nil, fmt.Errorf("curated PDF path %q is a directory", row.CuratedPath)
+			return nil, fmt.Errorf("curated file path %q is a directory", row.CuratedPath)
 		}
 		rows = append(rows, row)
 	}
@@ -356,7 +347,7 @@ func (client apiClient) fileNames(ctx context.Context, folderID string) (map[str
 func (client apiClient) upload(ctx context.Context, folderID string, row manifestRow) error {
 	source, err := os.Open(row.CuratedPath)
 	if err != nil {
-		return fmt.Errorf("open curated PDF: %w", err)
+		return fmt.Errorf("open curated file: %w", err)
 	}
 	defer source.Close()
 
@@ -378,13 +369,17 @@ func (client apiClient) upload(ctx context.Context, folderID string, row manifes
 	}
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "file", "filename": row.CuratedFilename}))
-	header.Set("Content-Type", "application/pdf")
+	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(row.CuratedFilename)))
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	header.Set("Content-Type", contentType)
 	part, err := writer.CreatePart(header)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(part, source); err != nil {
-		return fmt.Errorf("read curated PDF: %w", err)
+		return fmt.Errorf("read curated file: %w", err)
 	}
 	if err := writer.Close(); err != nil {
 		return err

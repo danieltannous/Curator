@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"atlas-curator/internal/scanner"
+	"github.com/danieltannous/curator/internal/scanner"
 )
 
 func TestSelectByCategoryEmptyInput(t *testing.T) {

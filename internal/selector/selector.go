@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"atlas-curator/internal/scanner"
+	"github.com/danieltannous/curator/internal/scanner"
 )
 
 // Strategy chooses the documents that should be processed from a candidate set.
@@ -22,7 +22,7 @@ func (AlphabeticalStrategy) Select(documents []scanner.RawDocument, limit int) (
 	if limit < 0 {
 		return nil, fmt.Errorf("selection limit must be non-negative, got %d", limit)
 	}
-	if limit == 0 || len(documents) == 0 {
+	if len(documents) == 0 {
 		return []scanner.RawDocument{}, nil
 	}
 
@@ -34,7 +34,8 @@ func (AlphabeticalStrategy) Select(documents []scanner.RawDocument, limit int) (
 		return strings.Compare(a.Path, b.Path)
 	})
 
-	if limit < len(selected) {
+	// A zero limit means no cap, which makes the generic default curate every file.
+	if limit > 0 && limit < len(selected) {
 		selected = selected[:limit]
 	}
 
@@ -75,9 +76,16 @@ func SelectByCategory(documents []scanner.RawDocument, limits map[string]int, st
 	statistics := make([]SelectionStatistics, 0, len(orderedCategories))
 	for _, category := range orderedCategories {
 		available := byCategory[category]
-		limit := limits[category]
+		limit, configured := limits[category]
+		if !configured {
+			limit = 0
+		}
 
-		selected, err := strategy.Select(available, limit)
+		selected := []scanner.RawDocument{}
+		var err error
+		if configured {
+			selected, err = strategy.Select(available, limit)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("select %s documents: %w", category, err)
 		}

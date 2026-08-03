@@ -9,30 +9,17 @@ import (
 	"slices"
 	"strings"
 
-	"atlas-curator/internal/scanner"
+	"github.com/danieltannous/curator/internal/scanner"
 )
 
-const (
-	invoicesDestination         = "Finance/Invoices"
-	purchaseOrdersDestination   = "Finance/Purchase Orders"
-	shippingOrdersDestination   = "Operations/Shipping"
-	inventoryReportsDestination = "Operations/Inventory"
-)
-
-var destinationDirectories = map[string]string{
-	"Invoices":         invoicesDestination,
-	"PurchaseOrders":   purchaseOrdersDestination,
-	"ShippingOrders":   shippingOrdersDestination,
-	"InventoryReports": inventoryReportsDestination,
-}
-
-// Options controls document copy behavior.
+// Options controls file copy behavior.
 type Options struct {
-	RepositoryRoot string
-	Overwrite      bool
+	OutputRoot             string
+	DestinationDirectories map[string]string
+	Overwrite              bool
 }
 
-// CopiedDocument describes one selected document copied into the Atlas tree.
+// CopiedDocument describes one selected file copied into the configured output tree.
 type CopiedDocument struct {
 	Category        string
 	Filename        string
@@ -50,9 +37,9 @@ type CopyStatistics struct {
 	Overwritten     int
 }
 
-// CopyDocuments copies selected documents into the Atlas folder structure.
+// CopyDocuments copies selected files into configured collection destinations.
 func CopyDocuments(documents []scanner.RawDocument, opts Options) ([]CopiedDocument, []CopyStatistics, error) {
-	repositoryRoot, err := validateRepositoryRoot(opts.RepositoryRoot)
+	outputRoot, err := validateOutputRoot(opts.OutputRoot)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -65,7 +52,7 @@ func CopyDocuments(documents []scanner.RawDocument, opts Options) ([]CopiedDocum
 		stats.Category = document.Category
 		stats.Selected++
 
-		destinationPath, err := destinationPath(repositoryRoot, document)
+		destinationPath, err := destinationPath(outputRoot, opts.DestinationDirectories, document)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -98,31 +85,30 @@ func CopyDocuments(documents []scanner.RawDocument, opts Options) ([]CopiedDocum
 	return copied, copyStatistics(statsByCategory), nil
 }
 
-func validateRepositoryRoot(repositoryRoot string) (string, error) {
-	if strings.TrimSpace(repositoryRoot) == "" {
-		return "", errors.New("repository root is required")
+func validateOutputRoot(outputRoot string) (string, error) {
+	if strings.TrimSpace(outputRoot) == "" {
+		return "", errors.New("output root is required")
 	}
 
-	resolved, err := filepath.Abs(repositoryRoot)
+	resolved, err := filepath.Abs(outputRoot)
 	if err != nil {
 		return "", fmt.Errorf("resolve repository root: %w", err)
 	}
 
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", fmt.Errorf("stat repository root %q: %w", resolved, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("repository root %q is not a directory", resolved)
+	if err := os.MkdirAll(resolved, 0o755); err != nil {
+		return "", fmt.Errorf("create output root %q: %w", resolved, err)
 	}
 
 	return resolved, nil
 }
 
-func destinationPath(repositoryRoot string, document scanner.RawDocument) (string, error) {
-	destinationDir, ok := destinationDirectories[document.Category]
+func destinationPath(outputRoot string, directories map[string]string, document scanner.RawDocument) (string, error) {
+	destinationDir, ok := directories[document.Category]
 	if !ok {
 		return "", fmt.Errorf("no destination mapping for category %q", document.Category)
+	}
+	if filepath.IsAbs(destinationDir) || escapesRoot(destinationDir) {
+		return "", fmt.Errorf("destination mapping for category %q escapes the output root", document.Category)
 	}
 	if strings.TrimSpace(document.Filename) == "" {
 		return "", fmt.Errorf("document %q has an empty filename", document.Path)
@@ -131,7 +117,12 @@ func destinationPath(repositoryRoot string, document scanner.RawDocument) (strin
 		return "", fmt.Errorf("document filename %q must not contain path separators", document.Filename)
 	}
 
-	return filepath.Join(repositoryRoot, filepath.FromSlash(destinationDir), document.Filename), nil
+	return filepath.Join(outputRoot, filepath.FromSlash(destinationDir), document.Filename), nil
+}
+
+func escapesRoot(path string) bool {
+	clean := filepath.Clean(path)
+	return clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator))
 }
 
 func copyDocument(sourcePath, destinationPath string, overwrite bool) (bool, bool, error) {

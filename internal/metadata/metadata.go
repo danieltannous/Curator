@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"atlas-curator/internal/renamer"
+	"github.com/danieltannous/curator/internal/renamer"
 )
 
-const pipelineVersion = "v1"
+const pipelineVersion = "v2"
 
-// DocumentMetadata is the deterministic JSON metadata written for a curated PDF.
+// DocumentMetadata is the deterministic JSON metadata written for a curated file.
 type DocumentMetadata struct {
 	DocumentID       string `json:"document_id"`
 	DocumentType     string `json:"document_type"`
@@ -46,7 +46,7 @@ type Statistics struct {
 	SkippedExisting int
 }
 
-// Generate writes deterministic JSON metadata files beside curated PDFs.
+// Generate writes deterministic JSON metadata sidecars beside curated files.
 func Generate(documents []renamer.PlannedDocument) ([]GeneratedFile, Statistics, error) {
 	results := make([]GeneratedFile, 0, len(documents))
 	stats := Statistics{Planned: len(documents)}
@@ -89,10 +89,10 @@ func Generate(documents []renamer.PlannedDocument) ([]GeneratedFile, Statistics,
 func expectedMetadata(document renamer.PlannedDocument) ([]byte, string, error) {
 	info, err := os.Stat(document.CuratedPath)
 	if err != nil {
-		return nil, "", fmt.Errorf("stat curated PDF %q: %w", document.CuratedPath, err)
+		return nil, "", fmt.Errorf("stat curated file %q: %w", document.CuratedPath, err)
 	}
 	if info.IsDir() {
-		return nil, "", fmt.Errorf("curated PDF %q is a directory", document.CuratedPath)
+		return nil, "", fmt.Errorf("curated file %q is a directory", document.CuratedPath)
 	}
 
 	checksum, err := sha256File(document.CuratedPath)
@@ -127,19 +127,16 @@ func expectedMetadata(document renamer.PlannedDocument) ([]byte, string, error) 
 func sha256File(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("open curated PDF %q: %w", path, err)
+		return "", fmt.Errorf("open curated file %q: %w", path, err)
 	}
 	defer file.Close()
 
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
-		return "", fmt.Errorf("hash curated PDF %q: %w", path, err)
+		return "", fmt.Errorf("hash curated file %q: %w", path, err)
 	}
 
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func metadataPath(curatedPath string) string {
-	extension := filepath.Ext(curatedPath)
-	return strings.TrimSuffix(curatedPath, extension) + ".json"
-}
+func metadataPath(curatedPath string) string { return curatedPath + ".metadata.json" }

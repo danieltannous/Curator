@@ -1,8 +1,6 @@
-# Atlas Curator configuration field reference.
-#
-# The application reads JSON only. Copy configs/curator.example.json to
-# configs/curator.json, then update the paths for your machine. This YAML file
-# documents the same schema for readers who prefer a compact overview.
+# Curator configuration field reference.
+# The application reads JSON. Copy configs/curator.example.json to
+# configs/curator.json and edit it for your data set.
 
 year: 2026
 overwrite: false
@@ -10,39 +8,23 @@ random_seed: 42
 
 paths:
   # Paths are resolved relative to configs/curator.json.
-  repository_root: "../../atlas-manufacturing-group"
-  core_data: "Core Data"
-  raw_datasets: "Assets/Raw Datasets"
-  output: "../atlas-curator/output"
+  source: "../input"
+  output: "../output"
 
-logging:
-  level: "info"
-  format: "text"
+# An empty list accepts every regular file. Add extensions to restrict input.
+supported_extensions: []
 
-supported_extensions:
-  - ".pdf"
+# Files with no matching collection alias are assigned here.
+fallback_collection: "General"
 
-copy_limits:
-  Invoices: 30
-  PurchaseOrders: 25
-  ShippingOrders: 25
-  InventoryReports: 20
-
-category_aliases:
-  Invoices:
-    - "invoice"
-    - "invoices"
-  PurchaseOrders:
-    - "purchase order"
-    - "purchase orders"
-    - "purchaseorders"
-  ShippingOrders:
-    - "shipping order"
-    - "shipping orders"
-    - "shippingorders"
-  InventoryReports:
-    - "inventory report"
-    - "inventory reports"
-    - "inventoryreports"
-    - "stock report"
-    - "stockreport"
+collections:
+  General:
+    aliases: []
+    destination: "files"
+    prefix: "FILE"
+    limit: 0 # 0 means no selection cap.
+  Images:
+    aliases: ["images", "photos", "media"]
+    destination: "images"
+    prefix: "IMAGE"
+    limit: 0

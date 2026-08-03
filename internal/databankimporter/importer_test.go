@@ -14,11 +14,11 @@ import (
 	"testing"
 )
 
-func TestImportCreatesFoldersAndUploadsManifestPDFs(t *testing.T) {
+func TestImportCreatesFoldersAndUploadsManifestFiles(t *testing.T) {
 	t.Parallel()
 	paths := writeDataset(t, []testDocument{
-		{category: "Invoices", filename: "INV-2026-001.pdf"},
-		{category: "ShippingOrders", filename: "SHIP-2026-001.pdf"},
+		{category: "Invoices", filename: "INV-2026-001.file"},
+		{category: "ShippingOrders", filename: "SHIP-2026-001.file"},
 	})
 
 	var createdFolders []string
@@ -78,7 +78,7 @@ func TestImportCreatesFoldersAndUploadsManifestPDFs(t *testing.T) {
 		t.Fatalf("stats = %#v", stats)
 	}
 	sort.Strings(createdFolders)
-	wantFolders := []string{"Atlas Curator - Invoices", "Atlas Curator - Shipping Orders"}
+	wantFolders := []string{"Curator - Invoices", "Curator - ShippingOrders"}
 	if strings.Join(createdFolders, ",") != strings.Join(wantFolders, ",") {
 		t.Fatalf("folders = %#v, want %#v", createdFolders, wantFolders)
 	}
@@ -89,7 +89,7 @@ func TestImportCreatesFoldersAndUploadsManifestPDFs(t *testing.T) {
 
 func TestImportSkipsExistingFiles(t *testing.T) {
 	t.Parallel()
-	paths := writeDataset(t, []testDocument{{category: "Invoices", filename: "INV-2026-001.pdf"}})
+	paths := writeDataset(t, []testDocument{{category: "Invoices", filename: "INV-2026-001.file"}})
 	posts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requireBearer(t, request)
@@ -97,9 +97,9 @@ func TestImportSkipsExistingFiles(t *testing.T) {
 		case request.URL.Path == "/api/me":
 			writeJSON(t, w, map[string]string{"id": "person_1"})
 		case request.URL.Path == "/api/people/me/folders":
-			writeJSON(t, w, []folder{{ID: "folder_1", Name: "Atlas Curator - Invoices"}})
+			writeJSON(t, w, []folder{{ID: "folder_1", Name: "Curator - Invoices"}})
 		case request.URL.Path == "/api/folders/folder_1/files":
-			writeJSON(t, w, map[string]any{"files": []map[string]string{{"id": "file_1", "name": "INV-2026-001.pdf"}}, "nextCursor": nil})
+			writeJSON(t, w, map[string]any{"files": []map[string]string{{"id": "file_1", "name": "INV-2026-001.file"}}, "nextCursor": nil})
 		case request.Method == http.MethodPatch && request.URL.Path == "/api/files/file_1/curator-metadata":
 			writeJSON(t, w, map[string]any{})
 		case request.Method == http.MethodPost:
@@ -128,7 +128,7 @@ func TestImportSkipsExistingFiles(t *testing.T) {
 
 func TestImportRejectsNonPassingValidation(t *testing.T) {
 	t.Parallel()
-	paths := writeDataset(t, []testDocument{{category: "Invoices", filename: "INV-2026-001.pdf"}})
+	paths := writeDataset(t, []testDocument{{category: "Invoices", filename: "INV-2026-001.file"}})
 	if err := os.WriteFile(paths.report, []byte(`{"status":"FAILED"}`), 0o644); err != nil {
 		t.Fatalf("write report: %v", err)
 	}
@@ -144,14 +144,14 @@ func TestImportRejectsNonPassingValidation(t *testing.T) {
 
 func TestImportReturnsUploadFailure(t *testing.T) {
 	t.Parallel()
-	paths := writeDataset(t, []testDocument{{category: "Invoices", filename: "INV-2026-001.pdf"}})
+	paths := writeDataset(t, []testDocument{{category: "Invoices", filename: "INV-2026-001.file"}})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requireBearer(t, request)
 		switch {
 		case request.URL.Path == "/api/me":
 			writeJSON(t, w, map[string]string{"id": "person_1"})
 		case request.URL.Path == "/api/people/me/folders":
-			writeJSON(t, w, []folder{{ID: "folder_1", Name: "Atlas Curator - Invoices"}})
+			writeJSON(t, w, []folder{{ID: "folder_1", Name: "Curator - Invoices"}})
 		case request.Method == http.MethodGet && request.URL.Path == "/api/folders/folder_1/files":
 			writeJSON(t, w, map[string]any{"files": []any{}, "nextCursor": nil})
 		case request.Method == http.MethodPost && request.URL.Path == "/api/folders/folder_1/files":
@@ -196,8 +196,8 @@ func writeDataset(t *testing.T, documents []testDocument) datasetPaths {
 	}
 	for _, document := range documents {
 		pdfPath := filepath.Join(directory, document.filename)
-		if err := os.WriteFile(pdfPath, []byte("test PDF"), 0o644); err != nil {
-			t.Fatalf("write PDF: %v", err)
+		if err := os.WriteFile(pdfPath, []byte("test file"), 0o644); err != nil {
+			t.Fatalf("write file: %v", err)
 		}
 		if err := writer.Write([]string{"DOC-" + document.filename, document.category, "original-" + document.filename, document.filename, pdfPath, "checksum", "v1"}); err != nil {
 			t.Fatalf("write manifest row: %v", err)

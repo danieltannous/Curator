@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"atlas-curator/internal/config"
-	"atlas-curator/internal/pipeline"
-	"atlas-curator/internal/version"
+	"github.com/danieltannous/curator/internal/config"
+	"github.com/danieltannous/curator/internal/pipeline"
+	"github.com/danieltannous/curator/internal/version"
 )
 
 func main() {
@@ -53,7 +53,7 @@ func wantsHelp(args []string) bool {
 }
 
 func printHelp(w io.Writer) {
-	fmt.Fprintf(w, "Atlas Curator %s\n\n", version.Version)
+	fmt.Fprintf(w, "Curator %s\n\n", version.Version)
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  curator [-config path]")
 	fmt.Fprintln(w)
@@ -61,23 +61,12 @@ func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "  go run ./cmd/curator -config configs/curator.json")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Pipeline:")
-	fmt.Fprintln(w, "  Load CSV -> Scan -> Select -> Copy -> Rename -> Metadata -> Manifest -> Validate -> Summary")
+	fmt.Fprintln(w, "  Scan -> Select -> Copy -> Rename -> Metadata -> Manifest -> Validate -> Summary")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Atlas Curator builds a deterministic curated PDF dataset, writes metadata and a manifest,")
+	fmt.Fprintln(w, "Curator builds a deterministic curated file dataset, writes metadata and a manifest,")
 	fmt.Fprintln(w, "then validates the complete output before reporting success.")
 }
 
 func defaultConfigPath() string {
-	candidates := []string{
-		filepath.Join("configs", "curator.json"),
-		filepath.Join("tools", "curator", "configs", "curator.json"),
-	}
-
-	for _, candidate := range candidates {
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-
-	return candidates[0]
+	return filepath.Join("configs", "curator.json")
 }

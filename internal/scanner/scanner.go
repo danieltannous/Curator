@@ -29,6 +29,7 @@ type Options struct {
 	Root                string
 	SupportedExtensions []string
 	CategoryAliases     map[string][]string
+	FallbackCategory    string
 }
 
 // Scan recursively finds supported documents and assigns canonical categories.
@@ -38,9 +39,6 @@ func Scan(ctx context.Context, opts Options) ([]RawDocument, error) {
 	}
 
 	extensions := extensionSet(opts.SupportedExtensions)
-	if len(extensions) == 0 {
-		return nil, errors.New("at least one supported extension is required")
-	}
 
 	root, err := filepath.Abs(opts.Root)
 	if err != nil {
@@ -55,7 +53,7 @@ func Scan(ctx context.Context, opts Options) ([]RawDocument, error) {
 		return nil, fmt.Errorf("scanner root %q is not a directory", root)
 	}
 
-	detector := newCategoryDetector(opts.CategoryAliases)
+	detector := newCategoryDetector(opts.CategoryAliases, opts.FallbackCategory)
 	documents := make([]RawDocument, 0)
 
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -68,7 +66,7 @@ func Scan(ctx context.Context, opts Options) ([]RawDocument, error) {
 		if entry.IsDir() {
 			return nil
 		}
-		if !extensions[strings.ToLower(filepath.Ext(entry.Name()))] {
+		if len(extensions) > 0 && !extensions[strings.ToLower(filepath.Ext(entry.Name()))] {
 			return nil
 		}
 		fileInfo, err := entry.Info()
@@ -106,10 +104,11 @@ func Scan(ctx context.Context, opts Options) ([]RawDocument, error) {
 }
 
 type categoryDetector struct {
-	aliases map[string]string
+	aliases  map[string]string
+	fallback string
 }
 
-func newCategoryDetector(categoryAliases map[string][]string) categoryDetector {
+func newCategoryDetector(categoryAliases map[string][]string, fallback string) categoryDetector {
 	aliases := make(map[string]string)
 	for category, values := range categoryAliases {
 		canonical := strings.TrimSpace(category)
@@ -125,7 +124,7 @@ func newCategoryDetector(categoryAliases map[string][]string) categoryDetector {
 		}
 	}
 
-	return categoryDetector{aliases: aliases}
+	return categoryDetector{aliases: aliases, fallback: strings.TrimSpace(fallback)}
 }
 
 func (detector categoryDetector) detect(relativePath string) string {
@@ -142,6 +141,9 @@ func (detector categoryDetector) detect(relativePath string) string {
 		}
 	}
 
+	if detector.fallback != "" {
+		return detector.fallback
+	}
 	return uncategorized
 }
 

@@ -1,3 +1,4 @@
+// Package config loads the operator-owned configuration for Curator.
 package config
 
 import (
@@ -10,33 +11,39 @@ import (
 	"strings"
 )
 
-// Config describes all operator-controlled behavior for Atlas Curator.
+// Config describes deterministic, configuration-driven curation behavior.
 type Config struct {
-	Year                int                 `json:"year"`
-	Overwrite           bool                `json:"overwrite"`
-	RandomSeed          int64               `json:"random_seed"`
-	Paths               Paths               `json:"paths"`
-	Logging             Logging             `json:"logging"`
-	SupportedExtensions []string            `json:"supported_extensions"`
-	CategoryAliases     map[string][]string `json:"category_aliases"`
-	CopyLimits          map[string]int      `json:"copy_limits"`
+	Year                int                   `json:"year"`
+	Overwrite           bool                  `json:"overwrite"`
+	RandomSeed          int64                 `json:"random_seed"`
+	Paths               Paths                 `json:"paths"`
+	Logging             Logging               `json:"logging"`
+	SupportedExtensions []string              `json:"supported_extensions"`
+	FallbackCollection  string                `json:"fallback_collection"`
+	Collections         map[string]Collection `json:"collections"`
 }
 
-// Paths contains repository-relative or absolute filesystem locations.
+// Paths contains filesystem locations, resolved relative to the configuration file.
 type Paths struct {
-	RepositoryRoot string `json:"repository_root"`
-	CoreData       string `json:"core_data"`
-	RawDatasets    string `json:"raw_datasets"`
-	Output         string `json:"output"`
+	Source string `json:"source"`
+	Output string `json:"output"`
 }
 
-// Logging controls the slog handler used by the command.
+// Collection controls classification, selection, location, and deterministic naming.
+type Collection struct {
+	Aliases     []string `json:"aliases"`
+	Destination string   `json:"destination"`
+	Prefix      string   `json:"prefix"`
+	Limit       int      `json:"limit"`
+}
+
+// Logging is reserved for compatible command configuration.
 type Logging struct {
 	Level  string `json:"level"`
 	Format string `json:"format"`
 }
 
-// Load reads, validates, and resolves a curator configuration file.
+// Load reads, validates, and resolves a Curator configuration file.
 func Load(path string) (Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return Config{}, errors.New("config path is required")
@@ -50,22 +57,14 @@ func Load(path string) (Config, error) {
 
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
-
 	var cfg Config
 	if err := decoder.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("decode %q: %w", path, err)
 	}
-
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
-
-	resolved, err := cfg.resolve(filepath.Dir(path))
-	if err != nil {
-		return Config{}, err
-	}
-
-	return resolved, nil
+	return cfg.resolve(filepath.Dir(path))
 }
 
 func (cfg Config) validate() error {
@@ -75,110 +74,78 @@ func (cfg Config) validate() error {
 	if cfg.RandomSeed == 0 {
 		return errors.New("random_seed must be non-zero")
 	}
-	if strings.TrimSpace(cfg.Paths.RepositoryRoot) == "" {
-		return errors.New("paths.repository_root is required")
+	if strings.TrimSpace(cfg.Paths.Source) == "" || strings.TrimSpace(cfg.Paths.Output) == "" {
+		return errors.New("paths.source and paths.output are required")
 	}
-	if strings.TrimSpace(cfg.Paths.RawDatasets) == "" {
-		return errors.New("paths.raw_datasets is required")
+	if strings.TrimSpace(cfg.FallbackCollection) == "" {
+		return errors.New("fallback_collection is required")
 	}
-	if strings.TrimSpace(cfg.Paths.CoreData) == "" {
-		return errors.New("paths.core_data is required")
+	if len(cfg.Collections) == 0 {
+		return errors.New("collections must contain at least one entry")
 	}
-	if strings.TrimSpace(cfg.Paths.Output) == "" {
-		return errors.New("paths.output is required")
+	if _, ok := cfg.Collections[cfg.FallbackCollection]; !ok {
+		return fmt.Errorf("fallback_collection %q has no matching collection", cfg.FallbackCollection)
 	}
-	if len(cfg.SupportedExtensions) == 0 {
-		return errors.New("supported_extensions must contain at least one extension")
-	}
-	if len(cfg.CopyLimits) == 0 {
-		return errors.New("copy_limits must contain at least one category")
-	}
-	if len(cfg.CategoryAliases) == 0 {
-		return errors.New("category_aliases must contain at least one category")
-	}
-
-	for i, extension := range cfg.SupportedExtensions {
-		normalized := normalizeExtension(extension)
-		if normalized == "" {
-			return fmt.Errorf("supported_extensions[%d] is empty", i)
+	for name, collection := range cfg.Collections {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("collections contains an empty name")
+		}
+		if collection.Limit < 0 {
+			return fmt.Errorf("collections.%s.limit must be non-negative", name)
+		}
+		if strings.TrimSpace(collection.Destination) == "" {
+			return fmt.Errorf("collections.%s.destination is required", name)
+		}
+		if filepath.IsAbs(collection.Destination) || escapesRoot(collection.Destination) {
+			return fmt.Errorf("collections.%s.destination must stay within paths.output", name)
+		}
+		if strings.TrimSpace(collection.Prefix) == "" {
+			return fmt.Errorf("collections.%s.prefix is required", name)
 		}
 	}
-
-	for category, limit := range cfg.CopyLimits {
-		if strings.TrimSpace(category) == "" {
-			return errors.New("copy_limits contains an empty category")
-		}
-		if limit < 0 {
-			return fmt.Errorf("copy_limits.%s must be non-negative", category)
-		}
-		if _, ok := cfg.CategoryAliases[category]; !ok {
-			return fmt.Errorf("copy_limits.%s has no matching category_aliases entry", category)
-		}
-	}
-
 	return nil
 }
 
 func (cfg Config) resolve(configDir string) (Config, error) {
-	repositoryRoot, err := resolvePath(configDir, cfg.Paths.RepositoryRoot)
-	if err != nil {
-		return Config{}, fmt.Errorf("resolve paths.repository_root: %w", err)
+	var err error
+	if cfg.Paths.Source, err = resolvePath(configDir, cfg.Paths.Source); err != nil {
+		return Config{}, fmt.Errorf("resolve paths.source: %w", err)
 	}
-
-	rawDatasets, err := resolvePath(repositoryRoot, cfg.Paths.RawDatasets)
-	if err != nil {
-		return Config{}, fmt.Errorf("resolve paths.raw_datasets: %w", err)
-	}
-
-	coreData, err := resolvePath(repositoryRoot, cfg.Paths.CoreData)
-	if err != nil {
-		return Config{}, fmt.Errorf("resolve paths.core_data: %w", err)
-	}
-
-	output, err := resolvePath(repositoryRoot, cfg.Paths.Output)
-	if err != nil {
+	if cfg.Paths.Output, err = resolvePath(configDir, cfg.Paths.Output); err != nil {
 		return Config{}, fmt.Errorf("resolve paths.output: %w", err)
 	}
-
-	cfg.Paths.RepositoryRoot = repositoryRoot
-	cfg.Paths.CoreData = coreData
-	cfg.Paths.RawDatasets = rawDatasets
-	cfg.Paths.Output = output
 	cfg.SupportedExtensions = normalizeExtensions(cfg.SupportedExtensions)
-
 	return cfg, nil
 }
 
-func resolvePath(base, path string) (string, error) {
-	if filepath.IsAbs(path) {
-		return filepath.Clean(path), nil
+func resolvePath(base, value string) (string, error) {
+	if filepath.IsAbs(value) {
+		return filepath.Clean(value), nil
 	}
-
-	absoluteBase, err := filepath.Abs(base)
+	absBase, err := filepath.Abs(base)
 	if err != nil {
 		return "", err
 	}
+	return filepath.Clean(filepath.Join(absBase, value)), nil
+}
 
-	return filepath.Clean(filepath.Join(absoluteBase, path)), nil
+func escapesRoot(value string) bool {
+	clean := filepath.Clean(value)
+	return clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator))
 }
 
 func normalizeExtensions(extensions []string) []string {
 	normalized := make([]string, 0, len(extensions))
 	for _, extension := range extensions {
-		normalized = append(normalized, normalizeExtension(extension))
+		extension = strings.TrimSpace(strings.ToLower(extension))
+		if extension == "" {
+			continue
+		}
+		if !strings.HasPrefix(extension, ".") {
+			extension = "." + extension
+		}
+		normalized = append(normalized, extension)
 	}
-
 	slices.Sort(normalized)
 	return slices.Compact(normalized)
-}
-
-func normalizeExtension(extension string) string {
-	extension = strings.TrimSpace(strings.ToLower(extension))
-	if extension == "" {
-		return ""
-	}
-	if strings.HasPrefix(extension, ".") {
-		return extension
-	}
-	return "." + extension
 }

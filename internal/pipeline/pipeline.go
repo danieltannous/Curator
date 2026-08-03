@@ -1,3 +1,4 @@
+// Package pipeline orchestrates Curator's deterministic file-processing stages.
 package pipeline
 
 import (
@@ -5,178 +6,103 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 
-	"atlas-curator/internal/config"
-	"atlas-curator/internal/copier"
-	"atlas-curator/internal/csvloader"
-	"atlas-curator/internal/manifest"
-	"atlas-curator/internal/metadata"
-	"atlas-curator/internal/renamer"
-	"atlas-curator/internal/scanner"
-	"atlas-curator/internal/selector"
-	"atlas-curator/internal/validator"
-	"atlas-curator/internal/version"
+	"github.com/danieltannous/curator/internal/config"
+	"github.com/danieltannous/curator/internal/copier"
+	"github.com/danieltannous/curator/internal/manifest"
+	"github.com/danieltannous/curator/internal/metadata"
+	"github.com/danieltannous/curator/internal/renamer"
+	"github.com/danieltannous/curator/internal/scanner"
+	"github.com/danieltannous/curator/internal/selector"
+	"github.com/danieltannous/curator/internal/validator"
+	"github.com/danieltannous/curator/internal/version"
 )
 
-// Pipeline executes the Atlas Curator stages in order.
+// Pipeline executes configured curation stages in order.
 type Pipeline struct {
 	cfg    config.Config
 	out    io.Writer
 	stages stageRunner
 }
-
 type stageRunner struct {
-	loadCSV  func(context.Context, *state) error
-	scan     func(context.Context, *state) error
-	selectFn func(context.Context, *state) error
-	copy     func(context.Context, *state) error
-	rename   func(context.Context, *state) error
-	metadata func(context.Context, *state) error
-	manifest func(context.Context, *state) error
-	validate func(context.Context, *state) error
+	scan, selectFn, copy, rename, metadata, manifest, validate func(context.Context, *state) error
 }
-
 type state struct {
-	cfg              config.Config
-	documents        []scanner.RawDocument
-	selected         []scanner.RawDocument
-	planned          []renamer.PlannedDocument
-	selectionStats   []selector.SelectionStatistics
-	metadataStats    metadata.Statistics
-	manifestStats    manifest.Statistics
-	validationReport validator.Report
+	cfg                 config.Config
+	documents, selected []scanner.RawDocument
+	selectionStats      []selector.SelectionStatistics
+	validationReport    validator.Report
 }
 
-// New creates a production pipeline using the existing processing packages.
 func New(cfg config.Config, out io.Writer) Pipeline {
-	return Pipeline{
-		cfg:    cfg,
-		out:    out,
-		stages: defaultStages(),
-	}
+	return Pipeline{cfg: cfg, out: out, stages: defaultStages()}
 }
 
-// Run executes every pipeline stage, stopping at the first unrecoverable error.
 func (pipeline Pipeline) Run(ctx context.Context) error {
 	if pipeline.out == nil {
 		pipeline.out = io.Discard
 	}
-
-	stages := pipeline.stages.withDefaults()
 	runState := &state{cfg: pipeline.cfg}
-
-	orderedStages := []struct {
+	stages := pipeline.stages.withDefaults()
+	for _, stage := range []struct {
 		name string
 		run  func(context.Context, *state) error
 	}{
-		{name: "CSV Loader", run: stages.loadCSV},
-		{name: "Scanner", run: stages.scan},
-		{name: "Selection", run: stages.selectFn},
-		{name: "Copy", run: stages.copy},
-		{name: "Rename", run: stages.rename},
-		{name: "Metadata", run: stages.metadata},
-		{name: "Manifest", run: stages.manifest},
-		{name: "Validation", run: stages.validate},
-	}
-
-	for _, stage := range orderedStages {
+		{"Scanner", stages.scan}, {"Selection", stages.selectFn}, {"Copy", stages.copy}, {"Rename", stages.rename}, {"Metadata", stages.metadata}, {"Manifest", stages.manifest}, {"Validation", stages.validate},
+	} {
 		if err := stage.run(ctx, runState); err != nil {
 			writeFailure(pipeline.out, stage.name, runState)
 			return fmt.Errorf("%s stage failed: %w", stage.name, err)
 		}
 	}
-
 	writeSuccessSummary(pipeline.out, runState)
 	return nil
 }
 
 func defaultStages() stageRunner {
 	return stageRunner{
-		loadCSV: func(_ context.Context, state *state) error {
-			_, err := csvloader.LoadAll(state.cfg.Paths.CoreData)
+		scan: func(ctx context.Context, state *state) error {
+			documents, err := scanner.Scan(ctx, scanner.Options{Root: state.cfg.Paths.Source, SupportedExtensions: state.cfg.SupportedExtensions, CategoryAliases: aliases(state.cfg.Collections), FallbackCategory: state.cfg.FallbackCollection})
+			state.documents = documents
 			return err
 		},
-		scan: func(ctx context.Context, state *state) error {
-			documents, err := scanner.Scan(ctx, scanner.Options{
-				Root:                state.cfg.Paths.RawDatasets,
-				SupportedExtensions: state.cfg.SupportedExtensions,
-				CategoryAliases:     state.cfg.CategoryAliases,
-			})
-			if err != nil {
-				return err
-			}
-			state.documents = documents
-			return nil
-		},
 		selectFn: func(_ context.Context, state *state) error {
-			selected, stats, err := selector.SelectByCategory(state.documents, state.cfg.CopyLimits, selector.AlphabeticalStrategy{})
-			if err != nil {
-				return err
-			}
-			state.selected = selected
-			state.selectionStats = stats
-			return nil
+			selected, stats, err := selector.SelectByCategory(state.documents, limits(state.cfg.Collections), selector.AlphabeticalStrategy{})
+			state.selected, state.selectionStats = selected, stats
+			return err
 		},
 		copy: func(_ context.Context, state *state) error {
-			copyCandidates, err := renamer.DocumentsNeedingCopy(state.selected, renamer.Options{
-				RepositoryRoot: state.cfg.Paths.RepositoryRoot,
-				Year:           state.cfg.Year,
-			})
+			rules := rules(state.cfg.Collections)
+			pending, err := renamer.DocumentsNeedingCopy(state.selected, renamer.Options{OutputRoot: state.cfg.Paths.Output, Year: state.cfg.Year, Rules: rules})
 			if err != nil {
 				return err
 			}
-
-			_, _, err = copier.CopyDocuments(copyCandidates, copier.Options{
-				RepositoryRoot: state.cfg.Paths.RepositoryRoot,
-				Overwrite:      state.cfg.Overwrite,
-			})
+			_, _, err = copier.CopyDocuments(pending, copier.Options{OutputRoot: state.cfg.Paths.Output, DestinationDirectories: destinations(state.cfg.Collections), Overwrite: state.cfg.Overwrite})
 			return err
 		},
 		rename: func(_ context.Context, state *state) error {
-			_, _, err := renamer.RenameDocuments(state.selected, renamer.Options{
-				RepositoryRoot: state.cfg.Paths.RepositoryRoot,
-				Year:           state.cfg.Year,
-			})
+			_, _, err := renamer.RenameDocuments(state.selected, renamer.Options{OutputRoot: state.cfg.Paths.Output, Year: state.cfg.Year, Rules: rules(state.cfg.Collections)})
 			return err
 		},
 		metadata: func(_ context.Context, state *state) error {
-			planned, err := renamer.PlanDocuments(state.selected, renamer.Options{
-				RepositoryRoot: state.cfg.Paths.RepositoryRoot,
-				Year:           state.cfg.Year,
-			})
+			planned, err := renamer.PlanDocuments(state.selected, renamer.Options{OutputRoot: state.cfg.Paths.Output, Year: state.cfg.Year, Rules: rules(state.cfg.Collections)})
 			if err != nil {
 				return err
 			}
-			state.planned = planned
-
-			_, stats, err := metadata.Generate(planned)
-			if err != nil {
-				return err
-			}
-			state.metadataStats = stats
-			return nil
+			_, _, err = metadata.Generate(planned)
+			return err
 		},
 		manifest: func(_ context.Context, state *state) error {
-			stats, err := manifest.Build(manifest.Options{
-				MetadataRoots: manifest.AtlasMetadataRoots(state.cfg.Paths.RepositoryRoot),
-				OutputPath:    filepath.Join(state.cfg.Paths.Output, "manifest.csv"),
-			})
-			if err != nil {
-				return err
-			}
-			state.manifestStats = stats
-			return nil
+			_, err := manifest.Build(manifest.Options{MetadataRoots: []string{state.cfg.Paths.Output}, OutputPath: filepath.Join(state.cfg.Paths.Output, "manifest.csv")})
+			return err
 		},
 		validate: func(_ context.Context, state *state) error {
-			report, err := validator.Validate(validator.Options{
-				ManifestPath: filepath.Join(state.cfg.Paths.Output, "manifest.csv"),
-				DatasetRoots: manifest.AtlasMetadataRoots(state.cfg.Paths.RepositoryRoot),
-				ReportPath:   filepath.Join(state.cfg.Paths.Output, "validation-report.json"),
-			})
+			report, err := validator.Validate(validator.Options{ManifestPath: filepath.Join(state.cfg.Paths.Output, "manifest.csv"), DatasetRoots: []string{state.cfg.Paths.Output}, ReportPath: filepath.Join(state.cfg.Paths.Output, "validation-report.json")})
+			state.validationReport = report
 			if err != nil {
 				return err
 			}
-			state.validationReport = report
 			if report.Status == validator.StatusFailed {
 				return fmt.Errorf("validation FAILED; see %s", filepath.Join(state.cfg.Paths.Output, "validation-report.json"))
 			}
@@ -187,9 +113,6 @@ func defaultStages() stageRunner {
 
 func (runner stageRunner) withDefaults() stageRunner {
 	defaults := defaultStages()
-	if runner.loadCSV == nil {
-		runner.loadCSV = defaults.loadCSV
-	}
 	if runner.scan == nil {
 		runner.scan = defaults.scan
 	}
@@ -213,62 +136,63 @@ func (runner stageRunner) withDefaults() stageRunner {
 	}
 	return runner
 }
+func aliases(collections map[string]config.Collection) map[string][]string {
+	result := make(map[string][]string, len(collections))
+	for name, collection := range collections {
+		result[name] = collection.Aliases
+	}
+	return result
+}
+func limits(collections map[string]config.Collection) map[string]int {
+	result := make(map[string]int, len(collections))
+	for name, collection := range collections {
+		result[name] = collection.Limit
+	}
+	return result
+}
+func destinations(collections map[string]config.Collection) map[string]string {
+	result := make(map[string]string, len(collections))
+	for name, collection := range collections {
+		result[name] = collection.Destination
+	}
+	return result
+}
+func rules(collections map[string]config.Collection) map[string]renamer.Rule {
+	result := make(map[string]renamer.Rule, len(collections))
+	for name, collection := range collections {
+		result[name] = renamer.Rule{Destination: collection.Destination, Prefix: collection.Prefix}
+	}
+	return result
+}
 
 func writeFailure(out io.Writer, failedStage string, state *state) {
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "========================================")
-	fmt.Fprintln(out, "Pipeline FAILED")
-	fmt.Fprintln(out, "========================================")
+	fmt.Fprintln(out, "\n========================================\nPipeline FAILED\n========================================")
 	if failedStage == "Validation" {
-		fmt.Fprintln(out)
-		fmt.Fprintln(out, "Validation FAILED")
-		fmt.Fprintln(out)
-		fmt.Fprintln(out, "See:")
-		fmt.Fprintln(out, filepath.Join(state.cfg.Paths.Output, "validation-report.json"))
+		fmt.Fprintf(out, "\nValidation FAILED\n\nSee:\n%s\n", filepath.Join(state.cfg.Paths.Output, "validation-report.json"))
 	}
 	fmt.Fprintln(out, "========================================")
 }
-
 func writeSuccessSummary(out io.Writer, state *state) {
-	counts := selectionCounts(state.selectionStats)
-
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "========================================")
-	fmt.Fprintf(out, "Atlas Curator Pipeline %s\n", version.Version)
-	fmt.Fprintln(out, "========================================")
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "CSV Loaded")
-	fmt.Fprintln(out, "Selection Complete")
-	fmt.Fprintln(out, "Copy Complete")
-	fmt.Fprintln(out, "Rename Complete")
-	fmt.Fprintln(out, "Metadata Complete")
-	fmt.Fprintln(out, "Manifest Complete")
-	fmt.Fprintf(out, "Validation %s\n", state.validationReport.Status)
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "----------------------------------------")
-	fmt.Fprintln(out, "Dataset Summary")
-	fmt.Fprintln(out)
-	fmt.Fprintf(out, "Inventory Reports : %d\n", counts["InventoryReports"])
-	fmt.Fprintf(out, "Invoices : %d\n", counts["Invoices"])
-	fmt.Fprintf(out, "Purchase Orders : %d\n", counts["PurchaseOrders"])
-	fmt.Fprintf(out, "Shipping Orders : %d\n", counts["ShippingOrders"])
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "----------------------------------------")
-	fmt.Fprintln(out)
-	fmt.Fprintf(out, "Total PDFs : %d\n", state.validationReport.PDFsChecked)
-	fmt.Fprintf(out, "Metadata Files : %d\n", state.validationReport.MetadataChecked)
-	fmt.Fprintf(out, "Manifest Rows : %d\n", state.validationReport.ManifestRows)
-	fmt.Fprintf(out, "Validation : %s\n", state.validationReport.Status)
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "========================================")
-	fmt.Fprintln(out, "Pipeline Finished Successfully")
-	fmt.Fprintln(out, "========================================")
+	fmt.Fprintf(out, "\n========================================\nCurator Pipeline %s\n========================================\n\n", version.Version)
+	fmt.Fprintln(out, "Scan Complete\nSelection Complete\nCopy Complete\nRename Complete\nMetadata Complete\nManifest Complete")
+	fmt.Fprintf(out, "Validation %s\n\n----------------------------------------\nDataset Summary\n\n", state.validationReport.Status)
+	for _, stat := range state.selectionStats {
+		fmt.Fprintf(out, "%s : %d\n", stat.Category, stat.Selected)
+	}
+	fmt.Fprintf(out, "\n----------------------------------------\n\nTotal Files : %d\nMetadata Files : %d\nManifest Rows : %d\nValidation : %s\n\n========================================\nPipeline Finished Successfully\n========================================\n", state.validationReport.FilesChecked, state.validationReport.MetadataChecked, state.validationReport.ManifestRows, state.validationReport.Status)
 }
-
 func selectionCounts(stats []selector.SelectionStatistics) map[string]int {
 	counts := make(map[string]int, len(stats))
 	for _, stat := range stats {
 		counts[stat.Category] = stat.Selected
 	}
 	return counts
+}
+func sortedCollectionNames(collections map[string]config.Collection) []string {
+	names := make([]string, 0, len(collections))
+	for name := range collections {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
