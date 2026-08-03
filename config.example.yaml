@@ -1,0 +1,48 @@
+# Atlas Curator configuration field reference.
+#
+# The application reads JSON only. Copy configs/curator.example.json to
+# configs/curator.json, then update the paths for your machine. This YAML file
+# documents the same schema for readers who prefer a compact overview.
+
+year: 2026
+overwrite: false
+random_seed: 42
+
+paths:
+  # Paths are resolved relative to configs/curator.json.
+  repository_root: "../../atlas-manufacturing-group"
+  core_data: "Core Data"
+  raw_datasets: "Assets/Raw Datasets"
+  output: "../atlas-curator/output"
+
+logging:
+  level: "info"
+  format: "text"
+
+supported_extensions:
+  - ".pdf"
+
+copy_limits:
+  Invoices: 30
+  PurchaseOrders: 25
+  ShippingOrders: 25
+  InventoryReports: 20
+
+category_aliases:
+  Invoices:
+    - "invoice"
+    - "invoices"
+  PurchaseOrders:
+    - "purchase order"
+    - "purchase orders"
+    - "purchaseorders"
+  ShippingOrders:
+    - "shipping order"
+    - "shipping orders"
+    - "shippingorders"
+  InventoryReports:
+    - "inventory report"
+    - "inventory reports"
+    - "inventoryreports"
+    - "stock report"
+    - "stockreport"

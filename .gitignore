@@ -1,0 +1,38 @@
+# Generated Curator output and validation artifacts
+/output/
+
+# Local runtime configuration. Publish an example configuration instead.
+/configs/curator.json
+
+# Curated datasets are generated and can contain business documents.
+/Finance/
+/Operations/
+*.pdf
+*.PDF
+
+# Local environment files and credentials
+.env
+.env.*
+!.env.example
+
+# Go build and test artifacts
+/curator
+/databank-importer
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+/coverage/
+coverage.*
+*.coverprofile
+profile.cov
+go.work
+go.work.sum
+
+# macOS and editor files
+.DS_Store
+.idea/
+.vscode/
